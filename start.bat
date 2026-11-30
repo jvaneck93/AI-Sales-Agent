@@ -6,6 +6,14 @@ setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
 
+if not exist "pyproject.toml" (
+    echo Dit bestand is gestart vanuit de ZIP zonder uitpakken.
+    echo Klik met rechts op de ZIP, kies "Alles uitpakken" en start daarna
+    echo start.bat in de uitgepakte map ai-sales-agent.
+    pause
+    exit /b 1
+)
+
 set "PY="
 where py >nul 2>nul && set "PY=py -3"
 if not defined PY (
