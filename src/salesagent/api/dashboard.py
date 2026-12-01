@@ -48,9 +48,26 @@ from salesagent.operations.qa import (
     review_call,
 )
 from salesagent.operations.reporting import attention_list, compute_stats
+from salesagent.operations.testcall import (
+    TestCallError,
+    fetch_results,
+    pending_live_attempts,
+    place_test_call,
+    readiness,
+)
+from salesagent.voice.elevenlabs import (
+    ElevenLabsClient,
+    ElevenLabsError,
+    agent_definition,
+    agent_problems,
+)
 from salesagent.voice.library import seed_objection_library
 from salesagent.voice.prompt import DATA_COLLECTION, build_system_prompt
-from salesagent.voice.providers import DryRunProvider, ElevenLabsProvider, SimulatorProvider
+from salesagent.voice.providers import (
+    DryRunProvider,
+    SimulatorProvider,
+    elevenlabs_provider_from_settings,
+)
 
 router = APIRouter()
 ROOT = Path(__file__).resolve().parents[3]
@@ -284,11 +301,7 @@ def call_round(
     settings = get_settings()
     campaign = session.get(Campaign, campaign_id)
     if modus == "live":
-        provider = ElevenLabsProvider(
-            settings.elevenlabs_api_key,
-            dry_run=settings.dry_run,
-            blocked_numbers=set(filter(None, settings.test_block_numbers.split(","))),
-        )
+        provider = elevenlabs_provider_from_settings(settings)
         ignore_window = False
     elif modus == "dryrun":
         provider, ignore_window = DryRunProvider(), True
@@ -672,6 +685,8 @@ def agent_page(request: Request, session: Session = Depends(get_session)):
     ).all()
     runs = session.scalars(select(EvalRun).order_by(EvalRun.id.desc()).limit(10)).all()
     cases = session.scalars(select(EvalCase).order_by(EvalCase.id)).all()
+    settings = get_settings()
+    test_number = min(settings.test_only) if settings.test_only else ""
     return render(
         request,
         "agent.html",
@@ -681,7 +696,109 @@ def agent_page(request: Request, session: Session = Depends(get_session)):
         library=library,
         runs=runs,
         cases=cases,
+        test_number=test_number,
+        test_checks=readiness(test_number, settings),
+        brands=session.scalars(select(Brand).order_by(Brand.name)).all(),
+        pending=len(pending_live_attempts(session)),
+        settings=settings,
         **_flash(request),
+    )
+
+
+@router.post("/agent/testgesprek")
+def agent_test_call(
+    request: Request,
+    nummer: str = Form(""),
+    merk: str = Form(""),
+    bedrijfsnaam: str = Form("Testbedrijf"),
+    modus: str = Form("droog"),
+    eigen_nummer: str = Form(""),
+    session: Session = Depends(get_session),
+):
+    if not eigen_nummer:
+        return _redirect(request, "agent", fout="Bevestig eerst dat dit je eigen nummer is.")
+    try:
+        result = place_test_call(
+            session,
+            nummer,
+            real=modus == "echt",
+            brand_name=merk or None,
+            company_name=bedrijfsnaam.strip() or "Testbedrijf",
+        )
+    except TestCallError as exc:
+        session.commit()
+        return _redirect(request, "agent", fout=str(exc))
+    session.commit()
+    if result.started:
+        message = (
+            result.message + " Klik na het ophangen op Resultaat ophalen (onderaan deze pagina)."
+        )
+        return _redirect(request, f"gesprekken/{result.attempt.id}", melding=message)
+    target = f"gesprekken/{result.attempt.id}"
+    if result.attempt.outcome == "dry run":
+        return _redirect(request, target, melding=result.message + " Bekijk de JSON hieronder.")
+    return _redirect(request, target, fout=result.message)
+
+
+def _elevenlabs_client_or_error():
+    try:
+        return ElevenLabsClient(get_settings().elevenlabs_api_key), None
+    except ElevenLabsError as exc:
+        return None, str(exc)
+
+
+@router.post("/agent/ophalen")
+def agent_fetch(request: Request, terug: int = 0, session: Session = Depends(get_session)):
+    target = f"gesprekken/{terug}" if terug else "agent"
+    client, error = _elevenlabs_client_or_error()
+    if client is None:
+        return _redirect(request, target, fout=error)
+    report = fetch_results(session, client)
+    session.commit()
+    if report.errors:
+        return _redirect(request, target, fout=report.render())
+    if report.pending and not report.processed:
+        return _redirect(request, target, melding="Het gesprek loopt nog. Probeer het zo opnieuw.")
+    return _redirect(request, target, melding="Resultaten opgehaald.", rapport=report.render())
+
+
+@router.post("/agent/aanmaken")
+def agent_create(request: Request, session: Session = Depends(get_session)):
+    client, error = _elevenlabs_client_or_error()
+    if client is None:
+        return _redirect(request, "agent", fout=error)
+    settings = get_settings()
+    body = agent_definition(
+        build_system_prompt(session), DATA_COLLECTION, f"{settings.company_name} belagent"
+    )
+    try:
+        agent_id = client.create_agent(body)
+    except ElevenLabsError as exc:
+        return _redirect(request, "agent", fout=str(exc))
+    return _redirect(
+        request,
+        "agent",
+        melding="Agent aangemaakt in ElevenLabs. Zet deze regel in .env en start opnieuw: "
+        f"ELEVENLABS_AGENT_ID={agent_id}",
+    )
+
+
+@router.post("/agent/controleren")
+def agent_check(request: Request):
+    settings = get_settings()
+    if not settings.elevenlabs_agent_id:
+        return _redirect(request, "agent", fout="Geen ELEVENLABS_AGENT_ID ingesteld.")
+    client, error = _elevenlabs_client_or_error()
+    if client is None:
+        return _redirect(request, "agent", fout=error)
+    try:
+        problems = agent_problems(client.get_agent(settings.elevenlabs_agent_id))
+    except ElevenLabsError as exc:
+        return _redirect(request, "agent", fout=str(exc))
+    if problems:
+        return _redirect(request, "agent", fout=" ".join(problems))
+    return _redirect(
+        request, "agent", melding="Agent is in orde: begint met de AI-melding, taal Nederlands."
     )
 
 

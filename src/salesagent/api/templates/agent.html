@@ -1,6 +1,31 @@
 {% extends "base.html" %}
 {% block title %}Agent en testset{% endblock %}
 {% block content %}
+<div class="card">
+  <h2>Testgesprek naar je eigen nummer</h2>
+  <p class="small">Een droge run laat zien wat er naar ElevenLabs zou gaan. Echt bellen kan alleen als alle punten op ok staan. Zolang <code>TEST_ONLY_NUMBERS</code> is ingevuld, belt het systeem geen enkel ander nummer, ook niet in een belronde.</p>
+  <div class="grid">
+    <div>
+      <ul class="small" style="list-style:none;padding-left:0">
+        {% for c in test_checks %}<li><span class="badge {{ 'ok' if c.ok else 'no' }}">{{ "ok" if c.ok else "ontbreekt" }}</span> {{ c.label }}{% if not c.ok %} <span class="muted">· {{ c.hint }}</span>{% endif %}</li>{% endfor %}
+      </ul>
+      <p class="small muted">Wijzig je .env, sluit start.bat en start hem opnieuw om de instellingen te laden.</p>
+    </div>
+    <form method="post" action="{{ root }}/agent/testgesprek">
+      <label>Je eigen nummer<input name="nummer" value="{{ test_number }}" placeholder="0612345678" autocomplete="off"></label>
+      <label>Merk<select name="merk">{% for b in brands %}<option value="{{ b.name }}">{{ b.name }}</option>{% else %}<option value="">Testmerk (wordt aangemaakt)</option>{% endfor %}</select></label>
+      <label>Bedrijfsnaam die de agent noemt<input name="bedrijfsnaam" value="Testbedrijf"></label>
+      <label class="small" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="eigen_nummer" value="ja" style="width:auto"> Dit is mijn eigen nummer en het systeem mag het bellen voor een test.</label>
+      <div class="row"><button name="modus" value="droog">Droge run</button><button class="secondary" name="modus" value="echt">Echt bellen</button></div>
+    </form>
+  </div>
+  <p class="small" style="margin-top:10px"><b>Let op:</b> zeg je in het gesprek dat je niet meer gebeld wilt worden, dan wordt het testbedrijf blijvend geblokkeerd (harde regel 2). Test dat als laatste.</p>
+  <div class="row" style="margin-top:6px">
+    <form method="post" action="{{ root }}/agent/ophalen"><button class="secondary">Resultaten ophalen{% if pending %} ({{ pending }} open){% endif %}</button></form>
+    <form method="post" action="{{ root }}/agent/aanmaken"><button class="secondary">Agent aanmaken in ElevenLabs</button></form>
+    <form method="post" action="{{ root }}/agent/controleren"><button class="secondary">Agent controleren</button></form>
+  </div>
+</div>
 <div class="grid">
   <div class="card">
     <h2>Testset (offline eval)</h2>
@@ -15,7 +40,7 @@
   </div>
   <div class="card">
     <h2>Gegevens die het platform na elk gesprek teruggeeft</h2>
-    <ul class="small">{% for k, v in data_collection.items() %}<li><code>{{ k }}</code>: {{ v }}</li>{% endfor %}</ul>
+    <ul class="small">{% for k, v in data_collection.items() %}<li><code>{{ k }}</code> ({{ v.type }}): {{ v.description }}</li>{% endfor %}</ul>
     <p class="small muted">Stel deze in als Data Collection in ElevenLabs. Ontbreken ze, dan classificeert de nabewerking op regels.</p>
   </div>
 </div>

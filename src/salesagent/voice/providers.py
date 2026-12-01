@@ -1,7 +1,8 @@
 """Voice providers: dry run, sandbox simulator and ElevenLabs.
 
 Hard rule 5: only ``ElevenLabsProvider`` can place a real call, and only when
-DRY_RUN=false and the number is not on the test block list.
+DRY_RUN=false, the number is not on the test block list and, in test mode, the
+number is on TEST_ONLY_NUMBERS.
 """
 
 import random
@@ -12,9 +13,14 @@ from typing import Protocol
 import httpx
 
 from salesagent.voice.agent import Agent, CallTools
+from salesagent.voice.elevenlabs import (
+    ElevenLabsClient,
+    ElevenLabsError,
+    agent_problems,
+    outbound_url,
+)
+from salesagent.voice.payload import AgentConfigError
 from salesagent.voice.prospect import draw_prospect
-
-ELEVENLABS_URL = "https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call"
 
 
 @dataclass
@@ -127,6 +133,12 @@ class SimulatorProvider:
 
 
 class ElevenLabsProvider:
+    """Real calls. Refuses unless every safety stop allows it (hard rules 4 and 5):
+
+    DRY_RUN=false, number not on TEST_BLOCK_NUMBERS, number on TEST_ONLY_NUMBERS when
+    that list is set, an API key, and an agent whose first message is our disclosure.
+    """
+
     name = "elevenlabs"
 
     def __init__(
@@ -134,27 +146,72 @@ class ElevenLabsProvider:
         api_key: str,
         *,
         dry_run: bool,
-        blocked_numbers: set[str],
+        blocked_numbers: set[str] | frozenset[str],
+        only_numbers: set[str] | frozenset[str] = frozenset(),
+        agent_id: str = "",
+        telephony: str = "twilio",
         http_client: httpx.Client | None = None,
     ) -> None:
         self._api_key = api_key
         self._dry_run = dry_run
-        self._blocked = blocked_numbers
+        self._blocked = set(blocked_numbers)
+        self._only = set(only_numbers)
+        self._agent_id = agent_id
+        self._telephony = telephony
         self._client = http_client or httpx.Client(timeout=20)
+        self._agent_checked = False
 
-    def place_call(self, request, *, tools, library, variables, now) -> CallStart:
+    def check_number(self, number: str) -> None:
         if self._dry_run:
             raise RealCallBlockedError("DRY_RUN staat aan: er wordt niet echt gebeld.")
-        if request["to_number"] in self._blocked:
+        if number in self._blocked:
             raise RealCallBlockedError("Dit nummer staat op de testblokkade.")
+        if self._only and number not in self._only:
+            raise RealCallBlockedError(
+                "Testmodus: dit nummer staat niet in TEST_ONLY_NUMBERS, er wordt niet gebeld."
+            )
         if not self._api_key:
             raise RealCallBlockedError("Geen ELEVENLABS_API_KEY ingesteld.")
-        response = self._client.post(
-            ELEVENLABS_URL, json=request, headers={"xi-api-key": self._api_key}
-        )
+
+    def _check_agent(self) -> None:
+        if not self._agent_id:
+            raise RealCallBlockedError("Geen ELEVENLABS_AGENT_ID ingesteld.")
+        if self._agent_checked:
+            return
+        try:
+            agent = ElevenLabsClient(self._api_key, self._client).get_agent(self._agent_id)
+        except ElevenLabsError as exc:
+            raise RealCallBlockedError(f"Agent niet te controleren: {exc}") from exc
+        problems = agent_problems(agent)
+        if problems:
+            raise AgentConfigError(" ".join(problems))
+        self._agent_checked = True
+
+    def place_call(self, request, *, tools, library, variables, now) -> CallStart:
+        self.check_number(request["to_number"])
+        if str(request.get("agent_phone_number_id", "")).startswith("<"):
+            raise RealCallBlockedError("Geen ELEVENLABS_PHONE_NUMBER_ID ingesteld.")
+        self._check_agent()
+        try:
+            url = outbound_url(self._telephony)
+        except ElevenLabsError as exc:
+            raise RealCallBlockedError(str(exc)) from exc
+        response = self._client.post(url, json=request, headers={"xi-api-key": self._api_key})
         if response.status_code != 200:
             raise RealCallBlockedError(f"ElevenLabs gaf status {response.status_code}")
         body = response.json()
         if not body.get("success", False):
             raise RealCallBlockedError("ElevenLabs kon het gesprek niet starten")
         return CallStart(body.get("conversation_id"), "gestart")
+
+
+def elevenlabs_provider_from_settings(settings, http_client=None) -> ElevenLabsProvider:
+    return ElevenLabsProvider(
+        settings.elevenlabs_api_key,
+        dry_run=settings.dry_run,
+        blocked_numbers=settings.blocked_numbers,
+        only_numbers=settings.test_only,
+        agent_id=settings.elevenlabs_agent_id,
+        telephony=settings.elevenlabs_telephony,
+        http_client=http_client,
+    )

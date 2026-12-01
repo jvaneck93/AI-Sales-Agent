@@ -17,6 +17,7 @@ from salesagent.compliance.kvk import KvkClient, KvkError
 from salesagent.compliance.register import find_valid_opt_in
 from salesagent.enrichment.fleet import summarize_fleet
 from salesagent.models import (
+    TEST_KVK,
     Brand,
     Campaign,
     CampaignLead,
@@ -121,7 +122,10 @@ def prepare_round(
     existing = {lead.company_id: lead for lead in campaign.leads}
     callable_forms = callable_legal_forms()
     companies = session.scalars(
-        select(Company).options(selectinload(Company.vehicles)).order_by(Company.id)
+        select(Company)
+        .where(Company.kvk_number != TEST_KVK)
+        .options(selectinload(Company.vehicles))
+        .order_by(Company.id)
     )
     # no_autoflush: the gate's lookups must not flush every changed company (slow at 40k+).
     with session.no_autoflush:

@@ -5,6 +5,9 @@
 <h2>Gesprek {{ a.id }} · <a href="{{ root }}/bedrijven/{{ c.kvk_number }}">{{ c.name }}</a> {{ m.outcome_badge(a.outcome) }}</h2>
 <p class="small muted">{{ a.started_at|dt }} · {{ "droge run / sandbox" if a.dry_run else "echt gesprek" }} · gespreks-ID {{ a.external_call_id or "–" }} · {{ "%.0f s"|format(a.duration_s) if a.duration_s else "" }} · {{ a.cost_eur|eur }}</p>
 <p class="small"><b>Waarom mocht dit gesprek:</b> {{ a.basis_detail }}</p>
+{% if not a.dry_run and a.external_call_id and a.outcome is none %}
+<form method="post" action="{{ root }}/agent/ophalen?terug={{ a.id }}" style="margin-bottom:12px"><button>Resultaat ophalen</button> <span class="small muted">Klik na het ophangen. Loopt het gesprek nog, dan zie je dat.</span></form>
+{% endif %}
 <div class="grid">
   <div class="card">
     <h2>Transcript</h2>

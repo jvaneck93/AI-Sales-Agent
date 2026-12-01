@@ -232,28 +232,77 @@ def test_elevenlabs_provider_refuses_in_dry_run():
         )
 
 
-def test_elevenlabs_provider_posts_request():
+GOOD_AGENT = {
+    "conversation_config": {"agent": {"first_message": "{{eerste_bericht}}", "language": "nl"}}
+}
+
+
+def _elevenlabs(handler_log, agent=GOOD_AGENT, **kwargs):
     import httpx
 
-    seen = {}
-
     def handler(request):
-        seen["url"] = str(request.url)
-        seen["key"] = request.headers["xi-api-key"]
+        handler_log.append((request.method, str(request.url)))
+        if request.method == "GET":
+            return httpx.Response(200, json=agent)
+        assert request.headers["xi-api-key"] == "secret"
         return httpx.Response(200, json={"success": True, "conversation_id": "conv_1"})
 
-    provider = ElevenLabsProvider(
+    defaults = {"dry_run": False, "blocked_numbers": set(), "agent_id": "agent_1"}
+    return ElevenLabsProvider(
         "secret",
-        dry_run=False,
-        blocked_numbers=set(),
         http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        **(defaults | kwargs),
     )
-    start = provider.place_call(
-        {"to_number": "+31850000009"}, tools=None, library=[], variables={}, now=NOW
-    )
+
+
+REQUEST = {"to_number": "+31850000009", "agent_phone_number_id": "phnum_1"}
+
+
+def test_elevenlabs_provider_checks_agent_then_posts():
+    log = []
+    provider = _elevenlabs(log)
+    start = provider.place_call(REQUEST, tools=None, library=[], variables={}, now=NOW)
     assert start.conversation_id == "conv_1"
-    assert seen["url"].endswith("/v1/convai/sip-trunk/outbound-call")
-    assert seen["key"] == "secret"
+    assert log[0] == ("GET", "https://api.elevenlabs.io/v1/convai/agents/agent_1")
+    assert log[1] == ("POST", "https://api.elevenlabs.io/v1/convai/twilio/outbound-call")
+    provider.place_call(REQUEST, tools=None, library=[], variables={}, now=NOW)
+    assert [m for m, _ in log].count("GET") == 1  # agent checked once per provider
+
+    log = []
+    _elevenlabs(log, telephony="sip_trunk").place_call(
+        REQUEST, tools=None, library=[], variables={}, now=NOW
+    )
+    assert log[1][1].endswith("/v1/convai/sip-trunk/outbound-call")
+
+
+def test_elevenlabs_provider_refuses_agent_without_disclosure():
+    log = []
+    bad = {"conversation_config": {"agent": {"first_message": "Hallo!", "language": "nl"}}}
+    with pytest.raises(AgentConfigError):
+        _elevenlabs(log, agent=bad).place_call(
+            REQUEST, tools=None, library=[], variables={}, now=NOW
+        )
+    assert all(method == "GET" for method, _ in log)  # nothing was posted
+
+
+def test_elevenlabs_provider_test_only_list_and_missing_ids():
+    log = []
+    provider = _elevenlabs(log, only_numbers={"+31612345678"})
+    with pytest.raises(RealCallBlockedError, match="TEST_ONLY_NUMBERS"):
+        provider.place_call(REQUEST, tools=None, library=[], variables={}, now=NOW)
+    with pytest.raises(RealCallBlockedError, match="AGENT_ID"):
+        _elevenlabs(log, agent_id="").place_call(
+            REQUEST, tools=None, library=[], variables={}, now=NOW
+        )
+    with pytest.raises(RealCallBlockedError, match="PHONE_NUMBER_ID"):
+        _elevenlabs(log).place_call(
+            {"to_number": "+31850000009", "agent_phone_number_id": "<ELEVENLABS_PHONE_NUMBER_ID>"},
+            tools=None,
+            library=[],
+            variables={},
+            now=NOW,
+        )
+    assert log == []  # refused before any request
 
 
 def test_disclosure_is_required():

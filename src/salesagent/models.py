@@ -97,6 +97,11 @@ def _enum(enum_cls: type[StrEnum]) -> SAEnum:
     )
 
 
+# KvK number of the fixed test company that holds the owner's own number for test calls.
+# Not a real KvK number; never part of a call round.
+TEST_KVK = "00000000"
+
+
 class Company(Base):
     __tablename__ = "company"
 
