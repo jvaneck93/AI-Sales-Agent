@@ -35,16 +35,37 @@ class Settings(BaseSettings):
     elevenlabs_agent_id: str = ""
     elevenlabs_phone_number_id: str = ""
     elevenlabs_webhook_secret: str = ""
+    # How the ElevenLabs phone number is connected: "twilio" or "sip_trunk".
+    elevenlabs_telephony: str = "twilio"
+    # Agent tools (booking during the call) need this server reachable from the internet.
+    # Off by default: the agent proposes slots and the result is fetched after the call.
+    elevenlabs_tools_enabled: bool = False
     # Shared secret the voice agent sends to our tool endpoints (header X-Tool-Secret).
     tool_secret: str = ""
     # Numbers that must never be called for real (comma separated, E.164).
     test_block_numbers: str = ""
+    # Test mode: when set, real calls go ONLY to these numbers (comma separated).
+    test_only_numbers: str = ""
     company_name: str = "Belbureau"
     agent_name: str = "Robin"
 
     @property
+    def test_only(self) -> frozenset[str]:
+        return _numbers(self.test_only_numbers)
+
+    @property
+    def blocked_numbers(self) -> frozenset[str]:
+        return _numbers(self.test_block_numbers)
+
+    @property
     def callable_forms(self) -> frozenset[str]:
         return frozenset(f.strip().lower() for f in self.callable_legal_forms.split(",") if f)
+
+
+def _numbers(raw: str) -> frozenset[str]:
+    from salesagent.normalize import normalize_phone
+
+    return frozenset(n for n in (normalize_phone(p) for p in raw.split(",") if p.strip()) if n)
 
 
 @lru_cache

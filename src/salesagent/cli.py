@@ -250,14 +250,34 @@ campaign_app = typer.Typer(help="Merken en belrondes.", no_args_is_help=True)
 recordings_app = typer.Typer(
     help="CATI-opnames verwerken tot playbook en testset.", no_args_is_help=True
 )
-agent_app = typer.Typer(help="Voice-agent: prompt en evaluatie.", no_args_is_help=True)
+agent_app = typer.Typer(
+    help="Voice-agent: aanmaken, controleren, prompt en evaluatie.", no_args_is_help=True
+)
 app.add_typer(campaign_app, name="ronde")
 app.add_typer(recordings_app, name="opnames")
 app.add_typer(agent_app, name="agent")
+calls_app = typer.Typer(help="Echte gesprekken: resultaten ophalen.", no_args_is_help=True)
+app.add_typer(calls_app, name="gesprekken")
 
 
 def _mask_number(value: str) -> str:
     return (value[:3] + "*" * max(0, len(value) - 5) + value[-2:]) if value else ""
+
+
+def _outbound_label(settings) -> str:
+    from salesagent.voice.elevenlabs import OUTBOUND_PATHS
+
+    path = OUTBOUND_PATHS.get(settings.elevenlabs_telephony, "/<ELEVENLABS_TELEPHONY?>")
+    return f"POST /v1/convai{path}"
+
+
+def _elevenlabs_client():
+    from salesagent.voice.elevenlabs import ElevenLabsClient, ElevenLabsError
+
+    try:
+        return ElevenLabsClient(get_settings().elevenlabs_api_key)
+    except ElevenLabsError as exc:
+        _fail(str(exc))
 
 
 @app.command("demo")
@@ -347,15 +367,15 @@ def campaign_call(
 
     from salesagent.models import Campaign
     from salesagent.operations.dialer import run_round
-    from salesagent.voice.providers import DryRunProvider, ElevenLabsProvider, SimulatorProvider
+    from salesagent.voice.providers import (
+        DryRunProvider,
+        SimulatorProvider,
+        elevenlabs_provider_from_settings,
+    )
 
     settings = get_settings()
     if modus == "live":
-        provider = ElevenLabsProvider(
-            settings.elevenlabs_api_key,
-            dry_run=settings.dry_run,
-            blocked_numbers=set(filter(None, settings.test_block_numbers.split(","))),
-        )
+        provider = elevenlabs_provider_from_settings(settings)
         ignore_window = False
     elif modus == "dryrun":
         provider, ignore_window = DryRunProvider(), True
@@ -375,9 +395,7 @@ def campaign_call(
     for request in report.dry_run_requests[: max(0, toon_verzoeken)]:
         shown = json.loads(json.dumps(request))
         shown["to_number"] = _mask_number(shown.get("to_number", ""))
-        typer.echo(
-            "\nZou versturen naar POST /v1/convai/sip-trunk/outbound-call (nummer gemaskeerd):"
-        )
+        typer.echo(f"\nZou versturen naar {_outbound_label(settings)} (nummer gemaskeerd):")
         typer.echo(json.dumps(shown, ensure_ascii=False, indent=2))
 
 
@@ -509,6 +527,149 @@ def agent_eval() -> None:
     if failed:
         typer.secho("Gezakt op harde criteria: " + ", ".join(failed), fg=typer.colors.RED)
         raise typer.Exit(code=1)
+
+
+@agent_app.command("aanmaken")
+def agent_create(
+    naam: str = typer.Option(None, help="Naam van de agent in ElevenLabs."),
+    stem: str = typer.Option(None, help="Voice ID van een Nederlandse stem (optioneel)."),
+) -> None:
+    """Maak de voice-agent aan in ElevenLabs, met onze prompt en AI-melding."""
+    from salesagent.voice.elevenlabs import ElevenLabsError, agent_definition
+    from salesagent.voice.prompt import DATA_COLLECTION, build_system_prompt
+
+    settings = get_settings()
+    client = _elevenlabs_client()
+    with make_session_factory()() as session:
+        body = agent_definition(
+            build_system_prompt(session),
+            DATA_COLLECTION,
+            naam or f"{settings.company_name} belagent",
+        )
+    if stem:
+        body["conversation_config"]["tts"] = {"voice_id": stem}
+    try:
+        agent_id = client.create_agent(body)
+    except ElevenLabsError as exc:
+        _fail(str(exc))
+    typer.echo(f"Agent aangemaakt. Zet deze regel in .env:\nELEVENLABS_AGENT_ID={agent_id}")
+    typer.echo("Kies daarna in ElevenLabs eventueel een Nederlandse stem voor de agent.")
+
+
+@agent_app.command("controleren")
+def agent_check() -> None:
+    """Controleer of de agent in ElevenLabs met de AI-melding begint (harde regel 4)."""
+    from salesagent.voice.elevenlabs import ElevenLabsError, agent_problems
+
+    settings = get_settings()
+    if not settings.elevenlabs_agent_id:
+        _fail("Geen ELEVENLABS_AGENT_ID ingesteld. Maak de agent aan: salesagent agent aanmaken")
+    try:
+        agent = _elevenlabs_client().get_agent(settings.elevenlabs_agent_id)
+    except ElevenLabsError as exc:
+        _fail(str(exc))
+    problems = agent_problems(agent)
+    if problems:
+        for problem in problems:
+            typer.secho(f"Probleem: {problem}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+    typer.echo("Agent is in orde: het gesprek begint met de AI-melding, taal Nederlands.")
+
+
+def _print_attempt(attempt) -> None:
+    typer.echo(f"\nUitkomst: {attempt.outcome}")
+    if attempt.summary:
+        typer.echo(attempt.summary)
+    for turn in attempt.transcript or []:
+        who = "Agent" if turn["role"] == "agent" else "Jij  "
+        typer.echo(f"  {who}: {turn['message']}")
+
+
+@app.command("testgesprek")
+def test_call_command(
+    nummer: str = typer.Argument(..., help="Je eigen nummer, bv. 0612345678."),
+    echt: bool = typer.Option(False, "--echt", help="Echt bellen. Zonder deze optie: droge run."),
+    merk: str = typer.Option(None, help="Merk waarvoor de agent belt (standaard het eerste)."),
+    bedrijfsnaam: str = typer.Option("Testbedrijf", help="Bedrijfsnaam die de agent noemt."),
+    wachten: int = typer.Option(10, help="Minuten wachten op het resultaat (0 = niet wachten)."),
+    ja: bool = typer.Option(False, "--ja", help="Bevestig vooraf dat dit je eigen nummer is."),
+) -> None:
+    """Bel je eigen nummer om de agent te testen. Standaard een droge run."""
+    import json
+    import time
+
+    from salesagent.normalize import normalize_phone
+    from salesagent.operations.testcall import (
+        TestCallError,
+        fetch_result,
+        place_test_call,
+        readiness,
+    )
+    from salesagent.voice.elevenlabs import ElevenLabsError
+
+    settings = get_settings()
+    checks = readiness(nummer, settings)
+    typer.echo("Klaar om echt te bellen?")
+    for check in checks:
+        mark = "ok       " if check.ok else "ontbreekt"
+        typer.echo(f"  [{mark}] {check.label}" + ("" if check.ok else f": {check.hint}"))
+    if not normalize_phone(nummer):
+        _fail("Ongeldig telefoonnummer. Bijvoorbeeld 0612345678 of +31612345678.")
+    if not ja and not typer.confirm(
+        "\nIs dit je eigen nummer, en mag het systeem het bellen voor een test?"
+    ):
+        _fail("Gestopt: geen bevestiging.")
+    with make_session_factory()() as session:
+        try:
+            result = place_test_call(
+                session, nummer, real=echt, brand_name=merk, company_name=bedrijfsnaam
+            )
+        except TestCallError as exc:
+            session.commit()
+            _fail(str(exc))
+        session.commit()
+        shown = json.loads(json.dumps(result.request))
+        shown["to_number"] = _mask_number(shown.get("to_number", ""))
+        verb = "Verstuurd naar" if result.started else "Zou versturen naar"
+        typer.echo(f"\n{verb} {_outbound_label(settings)} (nummer gemaskeerd):")
+        typer.echo(json.dumps(shown, ensure_ascii=False, indent=2))
+        typer.echo(f"\n{result.message}")
+        if not echt:
+            typer.echo("Echt bellen: voeg --echt toe als alle punten hierboven op ok staan.")
+            return
+        if not result.started:
+            raise typer.Exit(code=1)
+        if wachten <= 0:
+            typer.echo("Haal het resultaat later op met: salesagent gesprekken ophalen")
+            return
+        typer.echo("Wachten tot het gesprek klaar is (Ctrl+C stopt het wachten, niet het gesprek).")
+        client = _elevenlabs_client()
+        deadline = time.monotonic() + wachten * 60
+        while time.monotonic() < deadline:
+            time.sleep(5)
+            try:
+                done = fetch_result(session, client, result.attempt)
+            except ElevenLabsError as exc:
+                typer.echo(f"Ophalen lukt nog niet: {exc}")
+                continue
+            if done:
+                session.commit()
+                _print_attempt(result.attempt)
+                typer.echo("\nAlles staat ook op de webpagina onder Gesprekken.")
+                return
+        typer.echo("Nog niet klaar. Haal het later op met: salesagent gesprekken ophalen")
+
+
+@calls_app.command("ophalen")
+def calls_fetch() -> None:
+    """Haal de resultaten van echte gesprekken op bij ElevenLabs en verwerk ze."""
+    from salesagent.operations.testcall import fetch_results
+
+    client = _elevenlabs_client()
+    with make_session_factory()() as session:
+        report = fetch_results(session, client)
+        session.commit()
+    typer.echo(report.render())
 
 
 @app.command("rapport")

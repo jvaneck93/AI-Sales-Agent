@@ -19,6 +19,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "uvicorn>=0.30",
     "anthropic>=2.14",
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]

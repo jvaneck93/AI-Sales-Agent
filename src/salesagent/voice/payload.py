@@ -59,6 +59,8 @@ def build_variables(
             fleet.next_contract_end.isoformat() if fleet.next_contract_end else ""
         ),
         "afspraakmomenten": [{"sleutel": k, "tekst": t} for k, t in slots],
+        # Keys in the same order as the spoken moments: lets us book the chosen one afterwards.
+        "afspraakmoment_sleutels": " | ".join(k for k, _ in slots),
         "accountmanager": account_manager or "",
         "bronnen": data.get("bronnen", []),
     }
@@ -79,7 +81,11 @@ def check_disclosure(first: str) -> None:
 def elevenlabs_request(
     variables: dict, *, agent_id: str, phone_number_id: str, to_number: str
 ) -> dict:
-    """Body for POST /v1/convai/sip-trunk/outbound-call (see docs/koppelingen.md)."""
+    """Body for POST /v1/convai/{twilio|sip-trunk}/outbound-call (see docs/koppelingen.md).
+
+    The agent's first message is {{eerste_bericht}}, checked before calling, so no
+    override (which would need extra permissions on the agent) is sent.
+    """
     check_disclosure(variables["eerste_bericht"])
     spoken_vars = {
         k: (v if isinstance(v, str | int | float | bool) else _flatten(v))
@@ -89,12 +95,7 @@ def elevenlabs_request(
         "agent_id": agent_id or "<ELEVENLABS_AGENT_ID>",
         "agent_phone_number_id": phone_number_id or "<ELEVENLABS_PHONE_NUMBER_ID>",
         "to_number": to_number,
-        "conversation_initiation_client_data": {
-            "dynamic_variables": spoken_vars,
-            "conversation_config_override": {
-                "agent": {"first_message": variables["eerste_bericht"], "language": "nl"}
-            },
-        },
+        "conversation_initiation_client_data": {"dynamic_variables": spoken_vars},
     }
 
 

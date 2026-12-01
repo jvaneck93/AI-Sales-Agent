@@ -84,11 +84,39 @@ salesagent ronde bellen 3 --modus simulator   gesimuleerde gesprekken (sandbox)
 salesagent research --ronde 3 --max 25        profielen voor belbare leads, in porties
 salesagent opnames demo                       verzonnen CATI-export om te proberen
 salesagent opnames verwerken export.csv --map pad\naar\mp4
+salesagent testgesprek 0612345678            droge run naar je eigen nummer
+salesagent testgesprek 0612345678 --echt     echt testgesprek (zie hieronder)
+salesagent gesprekken ophalen                 resultaten van echte gesprekken ophalen
+salesagent agent aanmaken                     voice-agent aanmaken in ElevenLabs
+salesagent agent controleren                  controleert de AI-melding van de agent
 salesagent agent prompt --uit prompt.md       systeemprompt voor ElevenLabs
 salesagent agent eval                         testset tegen de agent
 salesagent rapport                            resultaten en kosten
 salesagent privacy opschonen                  bewaartermijnen toepassen
 ```
+
+## Testgesprek naar je eigen nummer
+
+Nodig: een ElevenLabs-account met een API-sleutel, en een telefoonnummer dat in ElevenLabs is
+gekoppeld (bijvoorbeeld via Twilio, onder Phone Numbers). Zet in `.env`:
+
+```
+ELEVENLABS_API_KEY=...
+ELEVENLABS_PHONE_NUMBER_ID=...
+ELEVENLABS_TELEPHONY=twilio
+TEST_ONLY_NUMBERS=0612345678
+```
+
+Start opnieuw en klik op de pagina Agent en testset op **Agent aanmaken in ElevenLabs**. Zet het
+agent-ID dat je krijgt in `.env` als `ELEVENLABS_AGENT_ID`. Doe eerst een **Droge run**. Staan
+alle punten op ok behalve `DRY_RUN`, zet dan `DRY_RUN=false`, start opnieuw en klik **Echt
+bellen** (alleen op werkdagen tussen 09:00 en 17:00). Na het ophangen: **Resultaat ophalen**.
+Zet daarna `DRY_RUN=true` terug.
+
+Zolang `TEST_ONLY_NUMBERS` gevuld is, belt het systeem geen enkel ander nummer, ook niet in een
+belronde. Het testgesprek hoort bij een vast testbedrijf (KvK 00000000) dat nooit in een
+belronde komt; de grondslag is jouw vastgelegde toestemming voor je eigen nummer. Zeg je in het
+gesprek dat je niet meer gebeld wilt worden, dan blokkeert het systeem het testbedrijf blijvend.
 
 ## Live gaan (later)
 
@@ -97,11 +125,14 @@ Kopieer `.env.example` naar `.env` (gebeurt automatisch bij de eerste start) en 
 - `KVK_API_KEY`: rechtsvorm per ronde. Live bellen vereist een controle via de KvK API.
 - `ANTHROPIC_API_KEY`: research met web search en analyse van opnames.
 - `ELEVENLABS_API_KEY`, `ELEVENLABS_AGENT_ID`, `ELEVENLABS_PHONE_NUMBER_ID`,
-  `ELEVENLABS_WEBHOOK_SECRET`, `TOOL_SECRET`: de voice-agent, het afzendernummer en de webhooks.
-- Pas als alles getest is: `DRY_RUN=false`. Zet testnummers in `TEST_BLOCK_NUMBERS`.
+  `ELEVENLABS_TELEPHONY`: de voice-agent en het afzendernummer.
+- Pas als alles getest is: `DRY_RUN=false` en `TEST_ONLY_NUMBERS` leeg. Zet nummers die nooit
+  gebeld mogen worden in `TEST_BLOCK_NUMBERS`.
 
-De agent in ElevenLabs heeft een publiek bereikbare URL van deze server nodig voor de tools en de
-webhook. Zie `docs/koppelingen.md` voor endpoints en wat nog gecontroleerd moet worden.
+Resultaten worden na het gesprek opgehaald (`salesagent gesprekken ophalen`), dus deze server
+hoeft niet vanaf internet bereikbaar te zijn. Webhook en tools tijdens het gesprek zijn optioneel
+en vereisen wel een publieke URL. Zie `docs/koppelingen.md` voor endpoints en wat nog
+gecontroleerd moet worden.
 
 ## Harde regels in de code
 

@@ -110,6 +110,11 @@ def _structured(data: dict) -> dict:
         return dict(analysis["structured_result"])
     collected = analysis.get("data_collection_results") or {}
     result = {k: (v.get("value") if isinstance(v, dict) else v) for k, v in collected.items()}
+    if isinstance(result.get("objections"), str):
+        result["objections"] = [o.strip() for o in result["objections"].split(",") if o.strip()]
+    if isinstance(result.get("decision_maker_reached"), str):
+        result["decision_maker_reached"] = result["decision_maker_reached"].lower() == "true"
+    result = {k: v for k, v in result.items() if v not in (None, "")}
     if analysis.get("transcript_summary"):
         result["summary"] = analysis["transcript_summary"]
     return result
@@ -162,6 +167,30 @@ def _summary(result: dict, duration: float | None) -> str:
     if result.get("callback_at"):
         parts.append(f"terugbellen: {result['callback_at'][:16].replace('T', ' ')}")
     return "; ".join(parts)
+
+
+def _resolve_slot(attempt: CallAttempt, value) -> str | None:
+    """The slot key for the moment the platform reported: a key, or the spoken text."""
+    value = str(value or "").strip()
+    if not value:
+        return None
+    if "@" in value:
+        return value
+    request = attempt.payload or {}
+    variables = (request.get("conversation_initiation_client_data") or {}).get(
+        "dynamic_variables"
+    ) or {}
+    texts = [t.strip() for t in str(variables.get("afspraakmomenten", "")).split("|")]
+    keys = [k.strip() for k in str(variables.get("afspraakmoment_sleutels", "")).split("|")]
+    texts, keys = [t for t in texts if t], [k for k in keys if k]
+    if not texts or len(texts) != len(keys):
+        return None
+    wanted = value.lower()
+    for text, key in zip(texts, keys, strict=True):
+        if text.lower() in wanted or wanted in text.lower():
+            return key
+    index = nlu.pick_slot(wanted, texts)
+    return keys[index] if index is not None else None
 
 
 def _in_qa_sample(attempt_id: int, rate: float) -> bool:
@@ -287,10 +316,11 @@ def process_post_call(
     appointment = session.scalar(
         select(Appointment).where(Appointment.call_attempt_id == attempt.id)
     )
+    slot_key = _resolve_slot(attempt, result.get("appointment_slot"))
     if (
         outcome == "afspraak"
         and appointment is None
-        and result.get("appointment_slot")
+        and slot_key
         and calendar is not None
         and campaign is not None
     ):
@@ -305,7 +335,7 @@ def process_post_call(
             account_manager=None,
             now=now,
         )
-        if tools.book(result["appointment_slot"]):
+        if tools.book(slot_key):
             appointment = tools.booked
         else:
             result.setdefault("notes", []).append("Afspraak kon niet worden ingepland")

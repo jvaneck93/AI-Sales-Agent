@@ -48,40 +48,65 @@ bedrijven, daarna kosten en kwaliteit controleren.
 
 ## ElevenLabs Agents (gesprekken)
 
-Nagelezen op 27-11-2026 in de ElevenLabs Agents-documentatie (outbound calls via SIP-trunk,
-dynamic variables, overrides, post-call webhooks, server tools).
+Nagelezen op 01-12-2026 in de ElevenLabs Agents-documentatie en API-referentie (Twilio en
+SIP-trunk outbound call, create agent, get agent, get conversation, dynamic variables,
+data collection, post-call webhooks, server tools). Code: `src/salesagent/voice/elevenlabs.py`
+en `src/salesagent/voice/providers.py`.
 
-**Gesprek starten** (`src/salesagent/voice/providers.py`, `ElevenLabsProvider`)
+**Agent aanmaken en controleren**
 
-- `POST https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call`, header `xi-api-key`
+- `POST https://api.elevenlabs.io/v1/convai/agents/create` (header `xi-api-key`) met
+  `conversation_config.agent.first_message = "{{eerste_bericht}}"`, `language = "nl"`,
+  `prompt.prompt` (onze systeemprompt) en `platform_settings.data_collection` (velden uit
+  `voice/prompt.py`, `DATA_COLLECTION`, met `type` en `description`). Antwoord: `agent_id`.
+  Opdracht: `salesagent agent aanmaken` of de knop op de pagina Agent en testset.
+- `GET /v1/convai/agents/{agent_id}`: vlak voor het eerste gesprek controleert de provider dat
+  `first_message` `{{eerste_bericht}}` bevat en de taal `nl` is. Anders wordt er niet gebeld
+  (harde regel 4). Opdracht: `salesagent agent controleren`.
+- De stem kies je in ElevenLabs zelf. Kies een stem die Nederlands spreekt.
+
+**Gesprek starten** (`ElevenLabsProvider`)
+
+- `ELEVENLABS_TELEPHONY=twilio`: `POST /v1/convai/twilio/outbound-call`.
+  `ELEVENLABS_TELEPHONY=sip_trunk`: `POST /v1/convai/sip-trunk/outbound-call`.
 - Body: `agent_id`, `agent_phone_number_id`, `to_number`,
-  `conversation_initiation_client_data.dynamic_variables` (zie `voice/payload.py`) en
-  `conversation_initiation_client_data.conversation_config_override.agent.first_message`
-  en `language: "nl"`.
-- Overrides voor `first_message` en `language` moeten in de agentinstellingen van ElevenLabs
-  **aan** staan (Security, Overrides). Anders wordt de AI-melding niet als eerste zin gebruikt.
-- Antwoord: `success` en `conversation_id`. Alles behalve `success: true` = niet gestart.
-- Harde regel 5: de provider weigert bij `DRY_RUN=true`, bij een nummer op `TEST_BLOCK_NUMBERS`
-  en zonder sleutel. Harde regel 4: `check_disclosure` weigert een verzoek zonder AI-melding.
+  `conversation_initiation_client_data.dynamic_variables` (zie `voice/payload.py`).
+  Geen `conversation_config_override`: daarvoor moeten overrides in de agent aan staan. De
+  AI-melding komt via de variabele `eerste_bericht` en de controle hierboven.
+- Antwoord: `success`, `conversation_id` (en bij Twilio `callSid`). Alles behalve
+  `success: true` = niet gestart.
+- Volgorde van de veiligheidsstops: `DRY_RUN=true` weigert; nummer op `TEST_BLOCK_NUMBERS`
+  weigert; is `TEST_ONLY_NUMBERS` gevuld, dan weigert elk ander nummer (ook in een belronde);
+  geen API-sleutel, agent-ID of telefoonnummer-ID weigert; agent zonder AI-melding weigert.
+  Daarnaast controleren testgesprek en belronde de beltijden.
 
-**Tools die de agent aanroept** (`src/salesagent/api/voice_api.py`, header `X-Tool-Secret`)
+**Na het gesprek: ophalen** (`operations/testcall.py`, `fetch_results`)
 
-- `POST /api/tools/afspraakmomenten`: vrije momenten van de accountmanager
-- `POST /api/tools/afspraak-inplannen`: boekt een moment (geen dubbele boekingen)
-- `POST /api/tools/verzet-registreren`: verzet per merk of voor alles, direct en blijvend
-- Instellen in ElevenLabs als server tools (webhook) met `attempt_id` als dynamische variabele.
-  De agent heeft de publieke URL van deze server nodig (bijvoorbeeld via een tunnel of hosting).
+- `GET /v1/convai/conversations/{conversation_id}`. Gebruikt: `status` (`initiated`,
+  `in-progress`, `processing`, `done`, `failed`; verwerkt bij `done` en `failed`), `transcript`
+  (`role`, `message`, `time_in_call_secs`), `metadata.call_duration_secs`,
+  `analysis.transcript_summary`, `analysis.data_collection_results`,
+  `conversation_initiation_client_data.dynamic_variables.attempt_id`.
+- Zo hoeft er niets op deze pc vanaf internet bereikbaar te zijn. Opdracht:
+  `salesagent gesprekken ophalen`, of de knop Resultaat ophalen bij het gesprek.
+- Het gekozen afspraakmoment komt terug als gesproken tekst (`appointment_slot`) en wordt via
+  `afspraakmoment_sleutels` aan het juiste moment gekoppeld en daarna ingepland.
 
-**Na het gesprek** (`POST /webhooks/elevenlabs`, `operations/postcall.py`)
+**Na het gesprek: webhook (alternatief)** (`POST /webhooks/elevenlabs`, `operations/postcall.py`)
 
 - Type `post_call_transcription`. Handtekening `ElevenLabs-Signature: t=<unix>,v0=<hex>` met
   HMAC-SHA256 over `"{t}." + body`, geheim `ELEVENLABS_WEBHOOK_SECRET`, tolerantie 30 minuten.
-- Gebruikt: `data.conversation_id`, `data.conversation_initiation_client_data.dynamic_variables.
-  attempt_id`, `data.transcript`, `data.metadata.call_duration_secs`,
-  `data.analysis.data_collection_results` (velden in `voice/prompt.py`, `DATA_COLLECTION`).
-- Zonder bruikbare data collection: terugval op de regelgebaseerde classificatie van het transcript.
-- Idempotent: dezelfde webhook twee keer verwerkt niets dubbel.
+- Zelfde verwerking als bij ophalen. Idempotent: twee keer verwerken doet niets dubbel.
+- Vereist een publieke URL van deze server; niet nodig voor lokaal gebruik.
 
-**Status: niet live getest.** Getest met nagebootste HTTP-antwoorden en door de simulator
-gemaakte webhook-payloads. Nog nodig van de eigenaar: API-sleutel, agent-ID, telefoonnummer-ID
-(SIP-trunk met afzendernummer) en het webhookgeheim.
+**Tools tijdens het gesprek (uit, `ELEVENLABS_TOOLS_ENABLED=false`)** (`api/voice_api.py`)
+
+- `POST /api/tools/afspraakmomenten`, `/api/tools/afspraak-inplannen`,
+  `/api/tools/verzet-registreren`, header `X-Tool-Secret`. Vereist een publieke URL. Zonder
+  tools stelt de agent de momenten uit de variabelen voor en wordt na het gesprek ingepland;
+  verzet wordt na het gesprek geregistreerd (bij twijfel: alles).
+
+**Status: niet live getest.** Getest met nagebootste HTTP-antwoorden en de simulator. Nog te
+controleren bij het eerste echte testgesprek: dat de Twilio-route zonder overrides de
+`{{eerste_bericht}}` uitspreekt, dat `data_collection_results` de verwachte velden en types
+teruggeeft, en de kosten per minuut (`metadata`) voor de kostenregistratie.

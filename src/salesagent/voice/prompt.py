@@ -12,19 +12,62 @@ from sqlalchemy.orm import Session
 from salesagent.models import PlaybookVersion
 from salesagent.voice.library import load_library
 
+# Data collection fields in ElevenLabs: type and the description its LLM uses.
 DATA_COLLECTION = {
-    "outcome": "Eén van: afspraak, warm, terugbellen, geen interesse, verzet, verkeerde persoon, "
-    "opgehangen. 'warm' = de accountmanager mag contact opnemen maar er is geen moment gekozen.",
-    "opt_out_scope": "Alleen bij verzet: 'merk' als de persoon duidelijk zei dat het alleen voor "
-    "dit merk geldt, anders 'alles'.",
-    "callback_at": "ISO-datum en tijd van het afgesproken terugbelmoment, of leeg.",
-    "appointment_slot": "Sleutel van het gekozen moment (uit afspraakmomenten), of leeg.",
-    "decision_maker_reached": "true als de gesprekspartner bevestigde over het wagenpark te gaan.",
-    "objections": "Kommagescheiden bezwaarcategorieën die voorkwamen.",
+    "outcome": {
+        "type": "string",
+        "description": "Eén van: afspraak, warm, terugbellen, geen interesse, verzet, "
+        "verkeerde persoon, opgehangen. 'warm' = de accountmanager mag contact opnemen maar er "
+        "is geen moment gekozen.",
+    },
+    "opt_out_scope": {
+        "type": "string",
+        "description": "Alleen bij verzet: 'merk' als de persoon duidelijk zei dat het alleen "
+        "voor dit merk geldt, anders 'alles'.",
+    },
+    "callback_at": {
+        "type": "string",
+        "description": "ISO-datum en tijd van het afgesproken terugbelmoment, of leeg.",
+    },
+    "appointment_slot": {
+        "type": "string",
+        "description": "Het gekozen afspraakmoment precies zoals het in afspraakmomenten staat "
+        "(bijvoorbeeld 'dinsdag 2 december om 10:00'), of leeg.",
+    },
+    "decision_maker_reached": {
+        "type": "boolean",
+        "description": "true als de gesprekspartner bevestigde over het wagenpark te gaan.",
+    },
+    "objections": {
+        "type": "string",
+        "description": "Kommagescheiden bezwaarcategorieën die voorkwamen.",
+    },
 }
 
 
-def build_system_prompt(session: Session | None) -> str:
+def build_system_prompt(session: Session | None, *, tools: bool | None = None) -> str:
+    """System prompt for the ElevenLabs agent.
+
+    Without tools (default, nothing on this PC reachable from the internet) the agent
+    proposes the moments from the variables; booking and opt-out registration happen
+    right after the call, when the result is fetched.
+    """
+    if tools is None:
+        from salesagent.config import get_settings
+
+        tools = get_settings().elevenlabs_tools_enabled
+    if tools:
+        opt_out_action = "roep de tool verzet_registreren aan met het antwoord (bij twijfel: alles)"
+        booking = (
+            "4. Plan alleen in op een moment uit de tool afspraakmomenten en bevestig pas nadat\n"
+            "   afspraak_inplannen gelukt is."
+        )
+    else:
+        opt_out_action = "onthoud het antwoord (bij twijfel: alles)"
+        booking = (
+            "4. Stel alleen momenten uit 'Voorgestelde momenten' voor. Herhaal het gekozen moment\n"
+            "   en zeg dat de bevestiging per e-mail volgt. Verzin nooit zelf een moment."
+        )
     library = load_library(session)
     playbook = None
     if session is not None:
@@ -45,10 +88,8 @@ komende 12 maanden iets speelt en dan direct een afspraak met {{{{accountmanager
    accountmanager persoonlijk met u."
 3. Zegt iemand dat hij niet meer gebeld wil worden: vraag één keer "Geldt dit alleen voor
    gesprekken namens {{{{merk}}}}, of wilt u helemaal niet meer door ons gebeld worden?",
-   roep de tool verzet_registreren aan met het antwoord (bij twijfel: alles) en sluit
-   direct beleefd af.
-4. Plan alleen in op een moment uit de tool afspraakmomenten en bevestig pas nadat
-   afspraak_inplannen gelukt is.
+   {opt_out_action}, bevestig dat u niet meer belt en sluit direct beleefd af.
+{booking}
 5. Gebruik alleen feiten uit de variabelen hieronder. Twijfel = niet noemen.
 6. Vraagt iemand waar we de gegevens vandaan hebben: "zakelijke gegevens uit het
    KvK-handelsregister en zakelijke voertuiggegevens".
