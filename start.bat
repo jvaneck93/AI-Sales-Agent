@@ -32,6 +32,15 @@ if not exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
     echo Onderdelen installeren, dit duurt een paar minuten...
     ".venv\Scripts\python.exe" -m pip install -e . || goto :fout
+    copy /y "pyproject.toml" ".venv\pyproject.stamp" >nul
+)
+
+rem Nieuwe versie uitgepakt met andere onderdelen? Dan eerst bijwerken.
+fc /b "pyproject.toml" ".venv\pyproject.stamp" >nul 2>nul
+if errorlevel 1 (
+    echo Onderdelen bijwerken...
+    ".venv\Scripts\python.exe" -m pip install -e . || goto :fout
+    copy /y "pyproject.toml" ".venv\pyproject.stamp" >nul
 )
 
 if not exist ".env" (
