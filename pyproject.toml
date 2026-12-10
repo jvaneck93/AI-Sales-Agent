@@ -20,6 +20,8 @@ dependencies = [
     "uvicorn>=0.30",
     "anthropic>=2.14",
     "openpyxl>=3.1",
+    # Windows has no system time zone database; zoneinfo needs this for Europe/Amsterdam.
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
